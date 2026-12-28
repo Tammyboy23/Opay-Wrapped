@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Money Wrapped for OPay statements</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;700;900&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#03130e;color:#fff;font-family:Inter,system-ui,sans-serif}
+[hidden]{display:none!important}
+#home{min-height:100%;display:flex;flex-direction:column;justify-content:center;max-width:460px;margin:auto;padding:28px 22px;gap:18px}
+h1{font-size:clamp(46px,14vw,72px);line-height:.95;letter-spacing:-.05em}
+h1 span{color:#b6ff3b}
+p{color:#a9cdbf;line-height:1.5}
+#drop{display:block;border:2px dashed #00b875;border-radius:24px;padding:34px 18px;text-align:center;cursor:pointer;background:#0a2a1f;font-weight:700}
+#drop.on,#drop:focus-within{background:#12402f;border-color:#b6ff3b}
+#drop input{position:absolute;opacity:0;width:1px;height:1px}
+button{font:700 14px Inter,system-ui,sans-serif;color:#fff;background:#14392c;border:0;border-radius:30px;min-height:44px;padding:0 16px;cursor:pointer}
+button:focus-visible{outline:3px solid #b6ff3b}
+#err{color:#ffb4a8;font-weight:700}
+#view{height:100%;height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:8px}
+#wrap{position:relative;flex:1;min-height:0;aspect-ratio:9/16;max-width:100%}
+canvas{width:100%;height:100%;object-fit:contain;touch-action:none;display:block}
+nav{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+#msg{font-size:13px;color:#b6ff3b;min-height:16px}
+</style>
+</head>
+<body>
+<main id="home">
+  <h1>Your money,<br><span>Wrapped.</span></h1>
+  <p>Upload your OPay statement and get a story-style recap you can save and share.</p>
+  <label id="drop"><input id="file" type="file" accept=".pdf,.xlsx,.xls,.csv"><span id="status">Tap to choose a PDF or Excel statement</span></label>
+  <p id="err" role="alert"></p>
+  <button id="demo">Try it with sample data</button>
+  <p>🔒 Your file is read on this device and is never uploaded. This is an independent project, not an OPay product.</p>
+</main>
+<section id="view" hidden>
+  <div id="wrap"><canvas id="c" width="1080" height="1920" role="img"></canvas></div>
+  <div id="msg" aria-live="polite"></div>
+  <nav><button id="prev" aria-label="Previous">‹</button><button id="next" aria-label="Next">›</button><button id="replay">Replay</button><button id="one">Save slide</button><button id="all">Save all</button><button id="share">Share</button><button id="new">New file</button></nav>
+</section>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+//PARSER
+const num=s=>Math.abs(parseFloat(String(s??'').replace(/[^\d.-]/g,'')))||0;
+const MON='jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
+function toDate(v){if(v instanceof Date)return v;const s=String(v??'').trim();let m=s.match(/^(\d{1,2})[ \-\/]([A-Za-z]{3})[a-z]*[ \-\/](\d{4})(?:\D+(\d\d):(\d\d))?/);
+ if(m)return new Date(+m[3],MON.indexOf(m[2].toLowerCase()),+m[1],+m[4]||0,+m[5]||0);
+ if(m=s.match(/^(\d{4})-(\d\d)-(\d\d)(?:\D+(\d\d):(\d\d))?/))return new Date(+m[1],m[2]-1,+m[3],+m[4]||0,+m[5]||0);
+ if(m=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/))return new Date(+m[3],m[2]-1,+m[1]);return null}
+
+async function readPDF(lib,data){
+ const doc=await lib.getDocument({data,isEvalSupported:false}).promise,rows=[];let owner='',done=false;
+ for(let p=1;p<=doc.numPages&&!done;p++){
+  const it=(await(await doc.getPage(p)).getTextContent()).items.filter(i=>i.str.trim()).map(i=>({s:i.str.trim(),x:i.transform[4],y:i.transform[5],w:i.width}));
+  const line=y=>it.filter(i=>Math.abs(i.y-y)<2.5).sort((a,b)=>a.x-b.x);
+  if(p==1){const h=it.find(i=>/^Account Name/.test(i.s));if(h){const u=it.filter(i=>i.y<h.y-2&&i.y>h.y-40&&Math.abs(i.x-h.x)<5).sort((a,b)=>b.y-a.y)[0];owner=u?u.s:''}}
+  const stop=it.find(i=>/^Savings Account/.test(i.s));if(stop)done=true;
+  const anchors=[];
+  for(const i of it){if(i.x>110||!/^\d\d \w{3} \d{4}/.test(i.s)||(stop&&i.y<=stop.y))continue;
+   const l=line(i.y),txt=l.map(a=>a.s).join(' '),m=txt.match(/^(\d\d \w{3} \d{4} \d\d:\d\d)/);if(!m||anchors.some(a=>Math.abs(a.y-i.y)<2.5))continue;
+   const am=l.filter(a=>a.x>200&&/^(--|-?[\d,]+\.\d\d)$/.test(a.s));if(am.length<2)continue;
+   anchors.push({y:i.y,date:toDate(m[1]),db:num(am[0].s),cr:num(am[1].s),ax:am[0].x,parts:[]})}
+  if(!anchors.length)continue;
+  const ax=Math.min(...anchors.map(a=>a.ax))-4,dx=Math.min(...it.filter(i=>/^\d\d \w{3} \d{4}/.test(i.s)).map(i=>i.x))+95;
+  for(const a of anchors)a.inline=it.some(i=>i.x>=dx&&i.x<ax&&Math.abs(i.y-a.y)<2.5);
+  for(const i of it){if(i.x<dx||i.x>=ax||(stop&&i.y<=stop.y))continue;
+   let best=null,d=16;for(const a of anchors){if(a.inline&&Math.abs(a.y-i.y)>=2.5)continue;const k=Math.abs(a.y-i.y);if(k<d){d=k;best=a}}
+   if(best&&!/^\d\d \w{3} \d{4}( \d\d:\d\d:\d\d)?$/.test(i.s))best.parts.push(i)}
+  for(const a of anchors)rows.push({date:a.date,db:a.db,cr:a.cr,desc:a.parts.sort((p,q)=>q.y-p.y||p.x-q.x).map(p=>p.s).join(' ').replace(/^\d\d \w{3} \d{4}\s*/,'')})}
+ return{rows,owner}}
+
+function readSheets(X,data){const wb=X.read(data,{type:'array',cellDates:true}),rows=[];let owner='';
+ for(const name of wb.SheetNames){if(/saving|owealth/i.test(name))continue;
+  const g=X.utils.sheet_to_json(wb.Sheets[name],{header:1,raw:true,defval:''});let col=null;
+  for(const r of g){const t=r.map(v=>String(v).toLowerCase().trim()),first=t.join(' ');
+   if(/savings account/.test(first))break;
+   const n=t.indexOf('account name');if(n>=0&&r[n+1])owner=String(r[n+1]);
+   const find=re=>t.findIndex(v=>re.test(v)&&v.length<30);
+   const h={d:find(/trans.*(time|date)|^date/),s:find(/desc|narration|remark|detail/),db:find(/debit|money out|withdraw/),cr:find(/credit|money in|deposit/),a:find(/^amount/),st:find(/status/)};
+   if(h.d>=0&&h.s>=0&&(h.db>=0&&h.cr>=0||h.a>=0)){col=h;continue}
+   if(!col)continue;const date=toDate(r[col.d]);if(!date||isNaN(date))continue;
+   if(col.st>=0&&/fail|revers|cancel|pending/i.test(r[col.st]))continue;
+   let db=col.db>=0?num(r[col.db]):0,cr=col.cr>=0?num(r[col.cr]):0;
+   if(col.db<0){const v=parseFloat(String(r[col.a]).replace(/[^\d.-]/g,''))||0;v<0?db=-v:cr=v}
+   if(db||cr)rows.push({date,db,cr,desc:String(r[col.s])})}}
+ return{rows,owner}}
+
+function analyse({rows,owner}){
+ const me=owner.toUpperCase().trim().split(/\s+/).slice(0,2).join(' ');
+ let all=[],rev=0,saved=0,self=0;
+ for(const r of rows){const s=r.desc;
+  if(/^auto-save/i.test(s)){saved+=r.db;continue}
+  if(/^(withdrawal and payment|spend ?& ?save|safebox|owealth|fixed)/i.test(s))continue;
+  if(/^reversal/i.test(s)){rev+=r.cr;continue}
+  const g=s.toUpperCase().split('|');if(me&&(g[0].includes(me)||(/^PALMPAY/.test(s.toUpperCase())&&g[2]?.includes(me)))){self++;continue}
+  all.push(r)}
+ if(!all.length)return null;
+ const years={};all.forEach(r=>{const y=r.date.getFullYear();years[y]=(years[y]||0)+1});
+ const year=+Object.keys(years).sort((a,b)=>years[b]-years[a])[0];all=all.filter(r=>r.date.getFullYear()==year);
+ const I=all.filter(r=>r.cr),O=all.filter(r=>r.db),sum=(a,k)=>a.reduce((t,r)=>t+r[k],0);
+ const mIn=Array(12).fill(0),mOut=Array(12).fill(0),days={};
+ all.forEach(r=>{const m=r.date.getMonth();mIn[m]+=r.cr;mOut[m]+=r.db;const d=r.date.toDateString();(days[d]??=[]).push(r)});
+ const who={};O.forEach(r=>{const m=r.desc.match(/^transfer to ([^|]+)/i);if(m){const k=m[1].trim();who[k]??={n:0,sum:0};who[k].n++;who[k].sum+=r.db}});
+ const fav=Object.entries(who).sort((a,b)=>b[1].n-a[1].n)[0];
+ const cat={'Airtime & data':/^(airtime|mobile data)/i,'Card payments':/card payment/i,'Transfers':/^transfer to/i,'Bank charges':/^(ussd|sms|stamp|outstanding)/i};
+ const cats={};O.forEach(r=>{const k=Object.keys(cat).find(k=>cat[k].test(r.desc))||'Shops & bills';cats[k]??={n:0,sum:0};cats[k].n++;cats[k].sum+=r.db});
+ const peak=Object.values(days).sort((a,b)=>b.length-a.length)[0];
+ const keys=Object.keys(days).map(d=>new Date(d).getTime()).sort((a,b)=>a-b);let streak=1,run=1;
+ for(let i=1;i<keys.length;i++){run=Math.round((keys[i]-keys[i-1])/864e5)==1?run+1:1;streak=Math.max(streak,run)}
+ const big=k=>all.reduce((b,r)=>r[k]>(b?.[k]||0)?r:b,null),tin=sum(I,'cr'),tout=Math.max(0,sum(O,'db')-rev);
+ const small=O.filter(r=>r.db<=1000);
+ return{name:owner.trim().split(/\s+/)[0]||'',year,n:all.length,tin,tout,nin:I.length,nout:O.length,mIn,mOut,
+  top:mOut.indexOf(Math.max(...mOut)),peak,bigIn:big('cr'),bigOut:big('db'),avg:(tin+tout)/all.length,
+  fav:fav&&{initials:fav[0].split(/\s+/).slice(0,2).map(w=>w[0]).join('.')+'.',...fav[1]},
+  cats:Object.entries(cats).sort((a,b)=>b[1].n-a[1].n),small:small.length,smallSum:sum(small,'db'),
+  night:all.filter(r=>r.date.getHours()<5).length,streak,active:keys.length,saved,self}}
+//END
+
+const G='#00c27a',D='#052e21',L='#c5ff3d',W='#fff',P='#ff5c9d',Y='#ffd43b',V='#6a45ff',O='#ff7b35',K='#08100d',C='#f3fff9';
+const c=document.getElementById('c'),x=c.getContext('2d'),$=id=>document.getElementById(id);
+let T=0,S=[];
+const cl=v=>Math.max(0,Math.min(1,v)),ez=(d=0,l=.8)=>1-(1-cl((T-d)/l))**3;
+const money=v=>'₦'+Math.round(v).toLocaleString('en-NG'),up=(v,d=.2)=>money(v*ez(d,1.3));
+const plural=(n,w)=>n.toLocaleString()+' '+w+(n==1?'':'s');
+const MN=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const day=d=>d.getDate()+' '+MN[d.getMonth()];
+function tx(s,px,py,size,col=W,{a='left',max=920,d=0,w=900}={}){const k=ez(d,.55);x.save();x.globalAlpha*=k;x.fillStyle=col;x.textAlign=a;
+ const set=z=>{x.font=`${w} ${z}px Inter,system-ui,sans-serif`;x.letterSpacing=z>70?-z*.045+'px':'0px'};set(size);
+ const m=x.measureText(s).width;if(m>max)set(size*max/m);x.fillText(s,px,py+(1-k)*50);x.restore()}
+const stack=(a,px,py,size,col,o={},gap=1)=>a.forEach((s,i)=>tx(s,px,py+i*size*gap,size,col,{...o,d:(o.d||0)+i*.1}));
+function box(px,py,w,h,col,r=44){x.fillStyle=col;x.beginPath();x.roundRect(px,py,Math.max(0,w),Math.max(0,h),Math.min(r,w/2,h/2));x.fill()}
+function dot(px,py,r,col){x.fillStyle=col;x.beginPath();x.arc(px,py,Math.max(0,r),0,7);x.fill()}
+function card(px,py,w,h,col,d,fn,rot=0){const k=ez(d,.7);x.save();x.globalAlpha*=k;x.translate(px+w/2,py+h/2+(1-k)*140);x.rotate(rot);x.translate(-w/2,-h/2);
+ x.shadowColor='#0005';x.shadowBlur=45;x.shadowOffsetY=20;box(0,0,w,h,col);x.shadowColor='transparent';fn(w,h);x.restore()}
+const stat=(px,py,w,h,col,ink,big,small,d,rot=0)=>card(px,py,w,h,col,d,()=>{tx(big,44,h*.58,Math.min(120,h*.42),ink,{max:w-88});tx(small,44,h*.82,38,ink,{max:w-88,w:700})},rot);
+function backdrop(bg,a,b){x.fillStyle=bg;x.fillRect(0,0,1080,1920);
+ x.save();x.translate(980,230);x.rotate(T*.15);for(let i=0;i<14;i++){x.rotate(Math.PI/7);box(150,-26,190*ez(0,1.2),52,a)}x.restore();
+ x.save();x.lineWidth=70;x.strokeStyle=b;x.beginPath();x.arc(0,1920,260+18*Math.sin(T*1.5),0,7);x.stroke();x.restore()}
+function head(kicker,title,ink,accent){box(70,70,44,44,accent,22);box(84,84,16,16,ink,8);tx('Money Wrapped '+A.year,132,105,34,ink,{w:700});
+ tx(kicker.toUpperCase(),70,240,36,accent,{d:.1,max:760,w:900});stack(title,70,370,120,ink,{d:.2,max:860},1.02)}
+let A;
+
+function build(a){A=a;const net=a.tin-a.tout,topc=a.cats[0];
+ const title=!a.nout?['The','Money','Magnet']:a.small/a.nout>.6?['The','Small-Small','Spender']:a.saved>a.tout*.4?['The','Stealth','Saver']:net>0?['The','Calm','Collector']:['The','Big','Mover'];
+ const s=[];
+ s.push(()=>{backdrop(G,'#c5ff3d55','#05302299');head(a.name?a.name+', it’s time':'It’s time',[],W,L);
+  stack(['Your',String(a.year),'in money.'],70,620,250,W,{d:.3},.98);card(70,1400,940,330,D,.8,()=>{tx(plural(a.n,'transaction'),60,140,90,L);tx('One story. Tap to unwrap →',60,240,46,W,{w:700})})});
+ s.push(()=>{backdrop(K,'#00c27a55','#6a45ff99');head('Your money year',['All that','movement'],W,L);
+  card(70,650,940,520,G,.4,()=>{tx(up(a.tin+a.tout,.5),470,300,190,W,{a:'center',max:860});tx('moved in and out',470,420,48,D,{a:'center'})},-.02);
+  stat(70,1240,450,330,L,K,up(a.tin,.8),'money in',.8);stat(560,1240,450,330,P,K,up(a.tout,1),'money out',1);
+  tx('Savings shuffles are not counted',540,1700,38,'#9ec5b5',{a:'center',d:1.2,w:500})});
+ s.push(()=>{backdrop(L,'#00c27a','#05302233');head('Money in',['The bag','arrived'],D,'#047a50');
+  card(70,650,940,470,D,.4,()=>tx(up(a.tin,.5),470,295,200,L,{a:'center',max:860}));
+  stat(70,1190,450,330,W,D,String(a.nin),'deposits',.7,-.03);stat(560,1190,450,330,G,D,money(a.tin/(a.nin||1)),'average deposit',.9,.03);
+  tx(a.bigIn?'Largest: '+money(a.bigIn.cr)+' on '+day(a.bigIn.date):'No deposits yet',540,1680,50,D,{a:'center',d:1.1})});
+ s.push(()=>{backdrop(P,'#ff7b35','#6a45ff55');head('Money out',['And off','it went'],K,W);
+  card(70,650,940,470,K,.4,()=>tx(up(a.tout,.5),470,295,200,P,{a:'center',max:860}));
+  const r=a.tin?a.tout/a.tin:1;
+  card(70,1190,940,520,C,.7,()=>{tx(a.tin?'₦'+Math.round(r*100):money(a.tout),60,200,160,K);tx(a.tin?'spent for every ₦100 received':'spent this year',60,285,44,K,{w:700});box(60,350,820,60,'#d7ece3');box(60,350,820*Math.min(1,r)*ez(.9,1),60,G);tx(plural(a.nout,'payment'),60,475,44,K)})});
+ s.push(()=>{backdrop(V,'#c5ff3d99','#ff5c9d99');head('Your transaction personality',['You are…'],W,L);
+  card(70,560,940,900,C,.4,()=>stack(title,470,330,200,V,{a:'center',max:840,d:.6},1.1),-.035);
+  stat(70,1540,450,260,L,K,money(a.avg),'average move',1);stat(560,1540,450,260,Y,K,String(a.active),'active days',1.2)});
+ const bm=a.bigIn&&(!a.bigOut||a.bigIn.cr>=a.bigOut.db)?[a.bigIn.cr,'came in',a.bigIn.date]:[a.bigOut.db,'went out',a.bigOut.date];
+ s.push(()=>{backdrop(D,'#00c27a66','#c5ff3d44');head('Your biggest move',['The big','one'],W,L);
+  for(let i=4;i>0;i--)dot(540,1040,(130+i*95)*ez(i*.08),'#00c27a22');card(70,800,940,480,L,.5,()=>{tx(up(bm[0],.6),470,270,210,K,{a:'center',max:860});tx(bm[1]+' on '+day(bm[2]),470,390,52,D,{a:'center'})},-.04);
+  if(a.bigOut)stat(70,1450,940,300,D,W,money(a.bigOut.db),'biggest single spend · '+day(a.bigOut.date),1.1)});
+ if(topc)s.push(()=>{backdrop(Y,'#ff7b35','#08100d33');head('Your spending obsession',['You kept','coming back'],K,'#8a3b00');
+  card(70,650,940,560,K,.4,()=>{tx(topc[0].toUpperCase(),470,270,170,Y,{a:'center',max:840});tx(plural(topc[1].n,'payment')+' · '+money(topc[1].sum),470,420,52,W,{a:'center',max:840})},.025);
+  if(a.fav)card(70,1310,940,430,C,.9,()=>{dot(170,215,110,V);tx(a.fav.initials,170,238,64,W,{a:'center',max:180});tx('Top recipient',330,145,44,K,{w:700});tx(plural(a.fav.n,'transfer'),330,255,90,K,{max:560});tx(money(a.fav.sum)+' sent',330,340,48,V,{max:560})})});
+ s.push(()=>{backdrop(C,'#00c27a44','#ff5c9d66');head('Most expensive month',[MN[a.top]],D,'#047a50');
+  card(70,560,940,400,G,.4,()=>{tx(up(a.mOut[a.top],.5),470,240,190,W,{a:'center',max:860});tx('left your wallet',470,330,46,D,{a:'center'})});
+  card(70,1040,940,760,W,.7,()=>{const m=Math.max(...a.mOut)||1;a.mOut.forEach((v,i)=>{const h=v/m*560*ez(.8+i*.05);box(46+i*72,650-h,56,h,i==a.top?P:G,18);tx(MN[i][0],74+i*72,715,34,D,{a:'center'})})})});
+ const pin=a.peak.reduce((t,r)=>t+r.cr,0),pout=a.peak.reduce((t,r)=>t+r.db,0),pd=a.peak[0].date;
+ s.push(()=>{backdrop(G,'#ffffff44','#05302266');head('Your peak money day',['Busy','busy day'],W,D);
+  card(190,640,700,620,W,.4,()=>{box(0,0,700,170,K);tx(MN[pd.getMonth()].toUpperCase(),350,115,72,W,{a:'center'});tx(String(pd.getDate()),350,510,340,D,{a:'center'})},-.03);
+  stat(70,1350,940,240,D,L,plural(a.peak.length,'move'),'in a single day',.8);stat(70,1630,450,230,L,K,money(pin),'in',1);stat(560,1630,450,230,P,K,money(pout),'out',1.2)});
+ s.push(()=>{backdrop(K,'#c5ff3d44','#00c27a88');head('The little things',['Small-small','adds up'],W,L);
+  const n=Math.min(a.small,240),cols=16;for(let i=0;i<n;i++)dot(92+i%cols*60,640+Math.floor(i/cols)*(640/Math.max(1,Math.ceil(n/cols))),Math.min(22,300/Math.ceil(n/cols))*ez(.3+i*.004,.4),[L,G,P,Y][i*7%4]);
+  card(70,1340,940,450,L,.8,()=>{tx(up(a.smallSum,1),470,230,180,K,{a:'center',max:860});tx(plural(a.small,'payment')+' of ₦1,000 or less',470,345,46,D,{a:'center',max:860})})});
+ s.push(()=>{backdrop(D,'#6a45ff88','#ff5c9d55');head('Your money timeline',['Month by','month'],W,L);const m=Math.max(...a.mIn,...a.mOut)||1;
+  box(70,590,44,44,L,12);tx('In',130,625,40,W);box(230,590,44,44,P,12);tx('Out',290,625,40,W);
+  MN.forEach((n,i)=>{const y=670+i*100;tx(n.slice(0,3),70,y+55,44,W,{d:i*.05});box(210,y+4,800*a.mIn[i]/m*ez(.2+i*.1),34,L,14);box(210,y+46,800*a.mOut[i]/m*ez(.25+i*.1),34,P,14)})});
+ const facts=[[money(a.saved),'auto-saved to OWealth',a.saved],[Math.round(a.small/(a.nout||1)*100)+'%','of payments were ₦1,000 or less',a.small],[plural(a.streak,'day'),'longest activity streak',a.streak>1],[String(a.night),'moves between midnight and 5am',a.night],[money(a.avg),'was your average transaction',true]].filter(f=>f[2]).slice(0,4);
+ s.push(()=>{backdrop(O,'#ffd43b','#6a45ff55');head('Unexpected statistics',['Wait…','what?'],K,W);
+  facts.forEach((f,i)=>stat(70,610+i*305,940,270,[K,C,V,L][i],[L,K,W,K][i],f[0],f[1],.4+i*.25,i%2?.02:-.02))});
+ const bits=[a.small/(a.nout||1)>.6?'You love a small, quick payment.':'When you spend, you mean it.',topc?'Comfort zone: '+topc[0].toLowerCase()+'.':'You barely spend at all.',a.saved?'You hide money from yourself in savings.':'Your money likes to stay where you can see it.',net>=0?'And you still finished ahead. Respect.':'More left than arrived. We won’t tell.'];
+ s.push(()=>{backdrop(C,'#c5ff3d','#00c27a66');head('Your financial personality',title,D,'#047a50');
+  bits.forEach((b,i)=>card(70,850+i*230,940,190,[D,G,V,K][i],.5+i*.3,()=>tx(b,50,115,48,i==1?K:W,{max:840,w:700}),i%2?.018:-.018))});
+ const rows=[['Money in',money(a.tin),L],['Money out',money(a.tout),P],['Transactions',String(a.n),W],['Top spend month',MN[a.top],Y],['Active days',String(a.active),G]];
+ s.push(()=>{backdrop(K,'#00c27a66','#c5ff3d55');head('The final reveal',[a.year+',','wrapped.'],W,L);
+  rows.forEach((r,i)=>card(70,610+i*240,940,215,D,.4+i*.2,()=>{tx(r[0],48,78,38,'#9ec5b5',{w:700});tx(r[1],48,175,100,r[2],{max:840})}))});
+ s.push(()=>{backdrop(G,'#c5ff3d','#ff5c9dcc');head('Share your Wrapped',['That was','my '+a.year+'.'],W,D);
+  card(70,650,940,900,C,.4,()=>{stack(title,60,170,115,V,{max:820},1);[[String(a.n),'transactions'],[String(a.small),'small payments'],[String(a.active),'active days'],[MN[a.top].slice(0,3),'top spend month']].forEach(([v,l],i)=>{const px=60+i%2*440,py=480+Math.floor(i/2)*220;box(px,py,380,190,'#dcf7ea',30);tx(v,px+30,py+110,90,D,{max:320});tx(l,px+30,py+160,32,D,{w:700,max:320})})});
+  stack(['What did yours','look like?'],540,1690,86,W,{a:'center',d:1},1.1)});
+ return s}
+
+const DUR=7;let i=0,t0=0,held=null,busy=false,raf=0;
+function draw(k,t){T=t;x.save();S[k]();x.restore()}
+function go(k){i=Math.max(0,Math.min(S.length-1,k));t0=performance.now();c.setAttribute('aria-label','Slide '+(i+1)+' of '+S.length)}
+function loop(now){if(!busy){let t=((held??now)-t0)/1000;if(t>DUR&&i<S.length-1){go(i+1);t=0}t=Math.max(0,t);draw(i,t);
+  const w=(1000-(S.length-1)*8)/S.length;S.forEach((_,k)=>{const px=40+k*(w+8);box(px,24,w,9,'#8887');box(px,24,w*(k<i?1:k>i?0:cl(t/DUR)),9,i==S.length+1?K:'#fff',4)})}
+ raf=requestAnimationFrame(loop)}
+async function show(data){const a=analyse(data);if(!a)throw Error('No transactions found. Please use an OPay statement with date, description, debit and credit columns.');
+ await document.fonts.load('900 100px Inter','₦A').catch(()=>{});S=build(a);$('home').hidden=true;$('view').hidden=false;go(0);cancelAnimationFrame(raf);raf=requestAnimationFrame(loop);
+ $('msg').textContent=a.self?`Left out ${plural(a.self,'transfer')} to or from yourself.`:''}
+async function load(f){if(!f)return;$('err').textContent='';$('status').textContent='Reading your statement…';
+ try{const b=await f.arrayBuffer();await show(/\.pdf$/i.test(f.name)?await readPDF(pdfjsLib,new Uint8Array(b)):readSheets(XLSX,new Uint8Array(b)))}
+ catch(e){$('err').textContent=e.name=='PasswordException'?'This PDF is password protected. Save an unlocked copy and try again.':e.message||'Could not read that file.'}
+ $('status').textContent='Tap to choose a PDF or Excel statement';$('file').value=''}
+$('file').onchange=e=>load(e.target.files[0]);
+const dz=$('drop');dz.ondragover=e=>{e.preventDefault();dz.classList.add('on')};dz.ondragleave=()=>dz.classList.remove('on');dz.ondrop=e=>{e.preventDefault();dz.classList.remove('on');load(e.dataTransfer.files[0])};
+$('demo').onclick=()=>{const rows=[];for(let k=0;k<180;k++){const date=new Date(2026,k%12,1+k*7%27,k*5%24),inc=k%6==0;rows.push({date,cr:inc?5000+k*97%40000:0,db:inc?0:100+k*379%(k%9?1500:12000),desc:inc?'Transfer from Sample Sender':k%3?'Airtime | sample':'Transfer to Sample Friend'})}show({rows,owner:'Sample'}).then(()=>$('msg').textContent='Sample data, not real transactions.')};
+
+let down;c.onpointerdown=e=>{down={x:e.clientX,at:performance.now()};held=down.at;c.setPointerCapture(e.pointerId)};
+const release=()=>{if(held!=null)t0+=performance.now()-held;held=null};c.onpointercancel=release;
+c.onpointerup=e=>{const dx=e.clientX-down.x,q=performance.now()-down.at<300;release();if(Math.abs(dx)>40)go(i+(dx<0?1:-1));else if(q){const r=c.getBoundingClientRect();go(i+(e.clientX<r.left+r.width*.3?-1:1))}};
+onkeydown=e=>{if($('view').hidden)return;if(e.key=='ArrowRight')go(i+1);if(e.key=='ArrowLeft')go(i-1)};
+$('prev').onclick=()=>go(i-1);$('next').onclick=()=>go(i+1);$('replay').onclick=()=>go(0);$('new').onclick=()=>{cancelAnimationFrame(raf);$('view').hidden=true;$('home').hidden=false};
+const png=k=>{draw(k,99);return new Promise(r=>c.toBlob(r,'image/png'))};
+function save(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+async function job(fn){if(busy)return;busy=true;$('msg').textContent='Preparing…';try{await fn();$('msg').textContent=''}catch(e){$('msg').textContent=e.name=='AbortError'?'':'That did not work. Try “Save slide”.'}busy=false;go(i)}
+$('one').onclick=()=>job(async()=>save(await png(i),`wrapped-${i+1}.png`));
+$('all').onclick=()=>job(async()=>{const z=new JSZip();for(let k=0;k<S.length;k++)z.file(`wrapped-${String(k+1).padStart(2,'0')}.png`,await png(k));save(await z.generateAsync({type:'blob'}),'money-wrapped.zip')});
+$('share').hidden=!navigator.canShare;
+$('share').onclick=()=>job(async()=>{const file=new File([await png(i)],'wrapped.png',{type:'image/png'});await navigator.share({files:[file]})});
+</script>
+</body>
+</html>
