@@ -280,5 +280,9 @@ $('share').hidden=!navigator.canShare;
 window.lucide?.createIcons();
 $('share').onclick=()=>job(async()=>{const file=new File([await png(i)],'wrapped.png',{type:'image/png'});await navigator.share({files:[file]})});
 </script>
+<script>
+  window.si = window.si || function () { (window.siq = window.siq || []).push(arguments); };
+</script>
+<script defer src="/_vercel/speed-insights/script.js"></script>
 </body>
 </html>
